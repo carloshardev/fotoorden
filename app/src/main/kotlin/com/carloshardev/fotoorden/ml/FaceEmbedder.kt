@@ -55,7 +55,8 @@ class HybridFaceEmbedder(context: Context) : FaceEmbedder {
       val loaded = loadAssetByteBuffer(context, assetName) ?: continue
       val created = runCatching {
         val options = Interpreter.Options().apply {
-          numThreads = 4
+          numThreads = Runtime.getRuntime().availableProcessors().coerceIn(4, 6)
+          useXNNPACK = true
         }
         Interpreter(loaded, options)
       }.getOrNull()

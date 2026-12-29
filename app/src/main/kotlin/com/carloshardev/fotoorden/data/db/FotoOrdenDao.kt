@@ -236,6 +236,9 @@ interface FotoOrdenDao {
   @Query("SELECT * FROM person_clusters")
   suspend fun getAllPersonClusters(): List<PersonClusterEntity>
 
+  @Query("SELECT * FROM person_clusters")
+  fun observeAllPersonClusters(): Flow<List<PersonClusterEntity>>
+
   @Query("SELECT * FROM person_clusters WHERE id = :personId")
   suspend fun getPersonClusterById(personId: Long): PersonClusterEntity?
 
@@ -258,6 +261,18 @@ interface FotoOrdenDao {
     """,
   )
   suspend fun deleteEmptyPersonClusters()
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertDismissedMergePair(pair: DismissedMergePairEntity)
+
+  @Query("SELECT * FROM dismissed_merge_pairs")
+  fun observeDismissedMergePairs(): Flow<List<DismissedMergePairEntity>>
+
+  @Query("DELETE FROM dismissed_merge_pairs WHERE personAId = :personId OR personBId = :personId")
+  suspend fun deleteDismissedPairsForPerson(personId: Long)
+
+  @Query("DELETE FROM dismissed_merge_pairs")
+  suspend fun deleteAllDismissedMergePairs()
 
   @Query(
     """
@@ -299,13 +314,52 @@ interface FotoOrdenDao {
   suspend fun getPhotosByPerson(personId: Long): List<PhotoEntity>
 
   @Transaction
-  suspend fun mergePersons(sourcePersonId: Long, targetPersonId: Long, newCentroid: ByteArray, newFaceCount: Int) {
+  suspend fun mergePersons(
+    sourcePersonId: Long,
+    targetPersonId: Long,
+    newCentroid: ByteArray,
+    newFaceCount: Int,
+    finalName: String? = null,
+  ) {
     if (sourcePersonId == targetPersonId) return
     reassignFaces(sourcePersonId = sourcePersonId, targetPersonId = targetPersonId)
     val target = getPersonClusterById(targetPersonId)
     if (target != null) {
-      updatePersonCluster(target.copy(centroidEmbedding = newCentroid, faceCount = newFaceCount))
+      updatePersonCluster(
+        target.copy(
+          name = finalName?.takeIf { it.isNotBlank() } ?: target.name,
+          centroidEmbedding = newCentroid,
+          faceCount = newFaceCount,
+        ),
+      )
     }
+    deleteDismissedPairsForPerson(sourcePersonId)
     deletePersonCluster(sourcePersonId)
+  }
+
+  @Transaction
+  suspend fun mergeMultiplePersons(
+    sourcePersonIds: List<Long>,
+    targetPersonId: Long,
+    newCentroid: ByteArray,
+    newFaceCount: Int,
+    finalName: String? = null,
+  ) {
+    for (srcId in sourcePersonIds) {
+      if (srcId == targetPersonId) continue
+      reassignFaces(sourcePersonId = srcId, targetPersonId = targetPersonId)
+      deleteDismissedPairsForPerson(srcId)
+      deletePersonCluster(srcId)
+    }
+    val target = getPersonClusterById(targetPersonId)
+    if (target != null) {
+      updatePersonCluster(
+        target.copy(
+          name = finalName?.takeIf { it.isNotBlank() } ?: target.name,
+          centroidEmbedding = newCentroid,
+          faceCount = newFaceCount,
+        ),
+      )
+    }
   }
 }

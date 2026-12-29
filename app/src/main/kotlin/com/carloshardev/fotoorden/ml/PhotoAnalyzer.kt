@@ -192,8 +192,9 @@ class PhotoAnalyzer(
     val box: Rect = face.boundingBox
     if (box.width() < 20 || box.height() < 20) return null
 
-    val padX = (box.width() * 0.25f).toInt()
-    val padY = (box.height() * 0.25f).toInt()
+    // Tighter 16% padding reduces background noise and boosts MobileFaceNet cosine similarity
+    val padX = (box.width() * 0.16f).toInt()
+    val padY = (box.height() * 0.16f).toInt()
     val left = (box.left - padX).coerceIn(0, source.width - 1)
     val top = (box.top - padY).coerceIn(0, source.height - 1)
     val right = (box.right + padX).coerceIn(left + 1, source.width)
@@ -203,9 +204,24 @@ class PhotoAnalyzer(
     if (width < 16 || height < 16) return null
 
     val rawCrop = Bitmap.createBitmap(source, left, top, width, height)
-    val tiltAngle = face.headEulerAngleZ
-    val aligned = if (abs(tiltAngle) > 4f && abs(tiltAngle) < 45f) {
-      val matrix = Matrix().apply { postRotate(tiltAngle) }
+
+    // Prefer exact eye-to-eye landmark angle when both eyes are detected; fallback to headEulerAngleZ
+    val leftEye = face.getLandmark(com.google.mlkit.vision.face.FaceLandmark.LEFT_EYE)?.position
+    val rightEye = face.getLandmark(com.google.mlkit.vision.face.FaceLandmark.RIGHT_EYE)?.position
+    val rollCorrectionDegrees = if (leftEye != null && rightEye != null) {
+      val dx = (rightEye.x - leftEye.x).toDouble()
+      val dy = (rightEye.y - leftEye.y).toDouble()
+      if (abs(dx) > 4.0) {
+        (-Math.toDegrees(kotlin.math.atan2(dy, dx))).toFloat()
+      } else {
+        face.headEulerAngleZ
+      }
+    } else {
+      face.headEulerAngleZ
+    }
+
+    val aligned = if (abs(rollCorrectionDegrees) > 2.5f && abs(rollCorrectionDegrees) < 48f) {
+      val matrix = Matrix().apply { postRotate(rollCorrectionDegrees) }
       val rotated = Bitmap.createBitmap(rawCrop, 0, 0, rawCrop.width, rawCrop.height, matrix, true)
       if (rotated !== rawCrop) rawCrop.recycle()
       rotated

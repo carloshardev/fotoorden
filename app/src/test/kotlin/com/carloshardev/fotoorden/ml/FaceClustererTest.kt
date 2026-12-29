@@ -78,4 +78,30 @@ class FaceClustererTest {
       assertTrue(selfSim > 0.999f)
     }
   }
+
+  @Test
+  fun findMergeSuggestions_ranksSimilarClustersAndRespectsDismissedPairs() {
+    val clusters = listOf(
+      ClusterCentroid(1L, FaceClusterer.l2Normalize(floatArrayOf(1f, 0.2f, 0f)), 5),
+      ClusterCentroid(2L, FaceClusterer.l2Normalize(floatArrayOf(0.8f, 0.6f, 0f)), 3),
+      ClusterCentroid(3L, FaceClusterer.l2Normalize(floatArrayOf(0f, 0f, 1f)), 4),
+    )
+
+    val suggestions = FaceClusterer.findMergeSuggestions(
+      clusters = clusters,
+      dismissedPairs = emptySet(),
+      minSimilarity = 0.50f,
+    )
+    assertEquals(1, suggestions.size)
+    assertEquals(1L, suggestions[0].personAId)
+    assertEquals(2L, suggestions[0].personBId)
+    assertTrue(suggestions[0].similarity > 0.80f)
+
+    val afterDismiss = FaceClusterer.findMergeSuggestions(
+      clusters = clusters,
+      dismissedPairs = setOf(1L to 2L),
+      minSimilarity = 0.50f,
+    )
+    assertEquals(0, afterDismiss.size)
+  }
 }

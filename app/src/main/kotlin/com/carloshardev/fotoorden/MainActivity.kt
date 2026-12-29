@@ -139,6 +139,7 @@ private fun FotoOrdenRoot(
   val stats by vm.libraryStats.collectAsStateWithLifecycle()
   val scanProgress by vm.scanProgress.collectAsStateWithLifecycle()
   val persons by vm.persons.collectAsStateWithLifecycle()
+  val mergeSuggestions by vm.mergeSuggestions.collectAsStateWithLifecycle()
   val dateGroups by vm.dateGroups.collectAsStateWithLifecycle()
   val animalPhotos by vm.animalPhotos.collectAsStateWithLifecycle()
   val reviewCategoryCounts by vm.reviewCategoryCounts.collectAsStateWithLifecycle()
@@ -262,11 +263,15 @@ private fun FotoOrdenRoot(
           when (selectedTab) {
             MainTab.PEOPLE -> PeopleScreen(
               persons = persons,
+              mergeSuggestions = mergeSuggestions,
               stats = stats,
               isScanning = scanProgress.isRunning,
               onOpenPerson = { vm.openPerson(it) },
               onOpenAnimals = { vm.openAnimals() },
               onStartScan = { vm.startGalleryScan() },
+              onAcceptMergeSuggestion = { vm.acceptMergeSuggestion(it) },
+              onDismissMergeSuggestion = { vm.dismissMergeSuggestion(it) },
+              onMergeMultiplePersons = { ids, name -> vm.mergeMultiplePersons(ids, name) },
             )
 
             MainTab.DATES -> DatesScreen(

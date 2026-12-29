@@ -161,6 +161,16 @@ data class FaceInstanceEntity(
   }
 }
 
+@Entity(
+  tableName = "dismissed_merge_pairs",
+  primaryKeys = ["personAId", "personBId"],
+)
+data class DismissedMergePairEntity(
+  val personAId: Long,
+  val personBId: Long,
+  val dismissedAtMillis: Long = System.currentTimeMillis(),
+)
+
 data class DateGroupSummary(
   val yearMonthKey: String,
   val year: Int,

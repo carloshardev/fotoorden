@@ -95,6 +95,10 @@ class FotoOrdenViewModel(application: Application) : AndroidViewModel(applicatio
   val persons: StateFlow<List<PersonSummary>> = repository.personSummaries
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+  val mergeSuggestions: StateFlow<List<com.carloshardev.fotoorden.data.PersonMergeSuggestion>> =
+    repository.mergeSuggestions
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
   val dateGroups: StateFlow<List<DateGroupSummary>> = repository.dateGroups
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -185,6 +189,40 @@ class FotoOrdenViewModel(application: Application) : AndroidViewModel(applicatio
         _selectedPersonId.value = targetPersonId
       }
       _snackbarMessages.tryEmit("Personas fusionadas correctamente.")
+    }
+  }
+
+  fun acceptMergeSuggestion(suggestion: com.carloshardev.fotoorden.data.PersonMergeSuggestion) {
+    viewModelScope.launch {
+      val (target, source) = when {
+        !suggestion.personA.name.isNullOrBlank() -> suggestion.personA to suggestion.personB
+        !suggestion.personB.name.isNullOrBlank() -> suggestion.personB to suggestion.personA
+        suggestion.personA.photoCount >= suggestion.personB.photoCount -> suggestion.personA to suggestion.personB
+        else -> suggestion.personB to suggestion.personA
+      }
+      repository.mergePersons(sourcePersonId = source.id, targetPersonId = target.id)
+      _snackbarMessages.tryEmit("¡Unidas en \"${target.displayName}\"!")
+    }
+  }
+
+  fun dismissMergeSuggestion(suggestion: com.carloshardev.fotoorden.data.PersonMergeSuggestion) {
+    viewModelScope.launch {
+      repository.dismissMergeSuggestion(suggestion.personA.id, suggestion.personB.id)
+    }
+  }
+
+  fun mergeMultiplePersons(personIds: List<Long>, customName: String?) {
+    if (personIds.size < 2) return
+    viewModelScope.launch {
+      repository.mergeMultiplePersons(personIds = personIds, customName = customName)
+      val label = customName?.trim()?.takeIf { it.isNotEmpty() }
+      _snackbarMessages.tryEmit(
+        if (label != null) {
+          "${personIds.size} grupos unidos en \"$label\"."
+        } else {
+          "${personIds.size} grupos unidos en una sola persona."
+        },
+      )
     }
   }
 

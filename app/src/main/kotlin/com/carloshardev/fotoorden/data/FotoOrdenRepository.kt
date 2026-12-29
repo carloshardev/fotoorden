@@ -8,6 +8,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.carloshardev.fotoorden.data.db.DateGroupSummary
+import com.carloshardev.fotoorden.data.db.DismissedMergePairEntity
 import com.carloshardev.fotoorden.data.db.EmbeddingCodec
 import com.carloshardev.fotoorden.data.db.FotoOrdenDao
 import com.carloshardev.fotoorden.data.db.FotoOrdenDatabase
@@ -21,12 +22,14 @@ import com.carloshardev.fotoorden.data.db.ReviewStatus
 import com.carloshardev.fotoorden.data.media.MediaStoreScanner
 import com.carloshardev.fotoorden.data.media.PhysicalFolderOrganizer
 import com.carloshardev.fotoorden.data.media.PhysicalMoveResult
+import com.carloshardev.fotoorden.ml.ClusterCentroid
 import com.carloshardev.fotoorden.ml.FaceClusterer
 import com.carloshardev.fotoorden.ml.FaceNode
 import com.carloshardev.fotoorden.ml.HybridFaceEmbedder
 import com.carloshardev.fotoorden.ml.PhotoAnalysisWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -36,6 +39,12 @@ data class ScanProgressState(
   val processed: Int = 0,
   val total: Int = 0,
   val errorMessage: String? = null,
+)
+
+data class PersonMergeSuggestion(
+  val personA: PersonSummary,
+  val personB: PersonSummary,
+  val similarity: Float,
 )
 
 class FotoOrdenRepository(context: Context) {
@@ -59,6 +68,39 @@ class FotoOrdenRepository(context: Context) {
   val animalPhotos: Flow<List<PhotoEntity>> = dao.observeAnimalPhotos()
   val reviewCategoryCounts: Flow<List<ReviewCategoryCount>> = dao.observeReviewCategoryCounts()
   val trashQueuedPhotos: Flow<List<PhotoEntity>> = dao.observeTrashQueuedPhotos()
+
+  val mergeSuggestions: Flow<List<PersonMergeSuggestion>> = combine(
+    dao.observePersonSummaries(),
+    dao.observeAllPersonClusters(),
+    dao.observeDismissedMergePairs(),
+  ) { summaries, clusters, dismissed ->
+    if (summaries.size < 2) return@combine emptyList()
+    val summaryById = summaries.associateBy { it.id }
+    val centroids = clusters
+      .filter { summaryById.containsKey(it.id) }
+      .map {
+        ClusterCentroid(
+          clusterId = it.id,
+          embedding = EmbeddingCodec.decode(it.centroidEmbedding),
+          faceCount = it.faceCount,
+        )
+      }
+    val dismissedSet = dismissed.map { pair ->
+      if (pair.personAId < pair.personBId) pair.personAId to pair.personBId
+      else pair.personBId to pair.personAId
+    }.toSet()
+
+    FaceClusterer.findMergeSuggestions(
+      clusters = centroids,
+      dismissedPairs = dismissedSet,
+      minSimilarity = 0.44f,
+      maxSuggestions = 20,
+    ).mapNotNull { pair ->
+      val pA = summaryById[pair.personAId] ?: return@mapNotNull null
+      val pB = summaryById[pair.personBId] ?: return@mapNotNull null
+      PersonMergeSuggestion(personA = pA, personB = pB, similarity = pair.similarity)
+    }
+  }
 
   val scanProgress: Flow<ScanProgressState> = workManager
     .getWorkInfosForUniqueWorkFlow(PhotoAnalysisWorker.UNIQUE_WORK_NAME)
@@ -122,17 +164,68 @@ class FotoOrdenRepository(context: Context) {
     }
   }
 
-  suspend fun mergePersons(sourcePersonId: Long, targetPersonId: Long) = withContext(Dispatchers.IO) {
+  suspend fun mergePersons(
+    sourcePersonId: Long,
+    targetPersonId: Long,
+    customName: String? = null,
+  ) = withContext(Dispatchers.IO) {
     if (sourcePersonId == targetPersonId) return@withContext
     val allFaces = dao.getFacesByPerson(sourcePersonId) + dao.getFacesByPerson(targetPersonId)
     val vectors = allFaces.map { EmbeddingCodec.decode(it.embedding) }
     val centroid = FaceClusterer.computeCentroid(vectors)
+
+    val sourceCluster = dao.getPersonClusterById(sourcePersonId)
+    val targetCluster = dao.getPersonClusterById(targetPersonId)
+    val resolvedName = customName?.trim()?.takeIf { it.isNotEmpty() }
+      ?: targetCluster?.name?.takeIf { it.isNotBlank() }
+      ?: sourceCluster?.name?.takeIf { it.isNotBlank() }
+
     dao.mergePersons(
       sourcePersonId = sourcePersonId,
       targetPersonId = targetPersonId,
       newCentroid = EmbeddingCodec.encode(centroid),
       newFaceCount = allFaces.size,
+      finalName = resolvedName,
     )
+  }
+
+  suspend fun mergeMultiplePersons(
+    personIds: List<Long>,
+    customName: String? = null,
+  ): Long? = withContext(Dispatchers.IO) {
+    val uniqueIds = personIds.distinct()
+    if (uniqueIds.size < 2) return@withContext uniqueIds.firstOrNull()
+
+    val clusters = uniqueIds.mapNotNull { dao.getPersonClusterById(it) }
+    if (clusters.size < 2) return@withContext clusters.firstOrNull()?.id
+
+    // Prefer keeping a cluster that already has a user-assigned name, otherwise the largest cluster
+    val target = clusters
+      .sortedWith(
+        compareByDescending<PersonClusterEntity> { !it.name.isNullOrBlank() }
+          .thenByDescending { it.faceCount },
+      )
+      .first()
+
+    val sources = clusters.filter { it.id != target.id }.map { it.id }
+    val allFaces = uniqueIds.flatMap { dao.getFacesByPerson(it) }
+    val centroid = FaceClusterer.computeCentroid(allFaces.map { EmbeddingCodec.decode(it.embedding) })
+    val resolvedName = customName?.trim()?.takeIf { it.isNotEmpty() } ?: target.name
+
+    dao.mergeMultiplePersons(
+      sourcePersonIds = sources,
+      targetPersonId = target.id,
+      newCentroid = EmbeddingCodec.encode(centroid),
+      newFaceCount = allFaces.size,
+      finalName = resolvedName,
+    )
+    target.id
+  }
+
+  suspend fun dismissMergeSuggestion(personAId: Long, personBId: Long) = withContext(Dispatchers.IO) {
+    val first = minOf(personAId, personBId)
+    val second = maxOf(personAId, personBId)
+    dao.insertDismissedMergePair(DismissedMergePairEntity(personAId = first, personBId = second))
   }
 
   suspend fun reclusterAllFaces(threshold: Float): Int = withContext(Dispatchers.IO) {
@@ -149,6 +242,7 @@ class FotoOrdenRepository(context: Context) {
     val grouped = FaceClusterer.clusterAll(nodes, threshold)
     val faceById = allFaces.associateBy { it.id }
 
+    dao.deleteAllDismissedMergePairs()
     dao.deleteAllPersonClusters()
 
     for (group in grouped) {
@@ -171,6 +265,7 @@ class FotoOrdenRepository(context: Context) {
   }
 
   suspend fun resetAndRescan(similarityThreshold: Float) = withContext(Dispatchers.IO) {
+    dao.deleteAllDismissedMergePairs()
     dao.deleteAllFaceInstances()
     dao.deleteAllPersonClusters()
     dao.resetAllAnalysis()

@@ -225,4 +225,52 @@ object FaceClusterer {
         )
       }
   }
+
+  /**
+   * Finds pairs of distinct person clusters that look visually similar (above [minSimilarity])
+   * and have not been dismissed by the user, sorted from highest similarity to lowest.
+   */
+  fun findMergeSuggestions(
+    clusters: List<ClusterCentroid>,
+    dismissedPairs: Set<Pair<Long, Long>> = emptySet(),
+    minSimilarity: Float = 0.44f,
+    maxSuggestions: Int = 20,
+  ): List<MergeSuggestionPair> {
+    if (clusters.size < 2) return emptyList()
+    val candidates = ArrayList<MergeSuggestionPair>()
+
+    for (i in 0 until clusters.size) {
+      for (j in i + 1 until clusters.size) {
+        val a = clusters[i]
+        val b = clusters[j]
+        val orderedPair = if (a.clusterId < b.clusterId) {
+          a.clusterId to b.clusterId
+        } else {
+          b.clusterId to a.clusterId
+        }
+        if (orderedPair in dismissedPairs) continue
+
+        val sim = cosineSimilarity(a.embedding, b.embedding)
+        if (sim >= minSimilarity) {
+          candidates.add(
+            MergeSuggestionPair(
+              personAId = orderedPair.first,
+              personBId = orderedPair.second,
+              similarity = sim,
+            ),
+          )
+        }
+      }
+    }
+
+    return candidates
+      .sortedByDescending { it.similarity }
+      .take(maxSuggestions)
+  }
 }
+
+data class MergeSuggestionPair(
+  val personAId: Long,
+  val personBId: Long,
+  val similarity: Float,
+)
